@@ -9,7 +9,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,7 +27,7 @@ import (
 
 var (
 	started     = time.Now()
-	codePattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{3,32}$`)
+	codePattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{4,10}$`)
 )
 
 type createLinkRequest struct {
@@ -107,24 +106,30 @@ func run() error {
 	mux.HandleFunc("POST /links", func(w http.ResponseWriter, r *http.Request) {
 		var req createLinkRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid_json", "request body must be valid JSON")
+			writeError(w, http.StatusBadRequest, "validation", "request body must be valid JSON")
 			return
 		}
 
 		if req.URL == "" {
-			writeError(w, http.StatusBadRequest, "missing_url", "the url field is required")
+			writeError(w, http.StatusBadRequest, "validation", "the url field is required")
 			return
 		}
 
 		parsedURL, err := url.ParseRequestURI(req.URL)
 		if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
-			writeError(w, http.StatusBadRequest, "invalid_url", "url must be a valid absolute http or https link")
+			writeError(w, http.StatusBadRequest, "validation", "url must be a valid absolute http or https link")
 			return
 		}
 
-		if req.Code != "" && !codePattern.MatchString(req.Code) {
-			writeError(w, http.StatusBadRequest, "invalid_code", "code must be 3-32 alphanumeric characters, dashes, or underscores")
-			return
+		if req.Code != "" {
+			if !codePattern.MatchString(req.Code) {
+				writeError(w, http.StatusBadRequest, "validation", "code must be 4-10 alphanumeric characters, dashes, or underscores")
+				return
+			}
+			if isReservedCode(req.Code) {
+				writeError(w, http.StatusBadRequest, "validation", "code uses a reserved route name")
+				return
+			}
 		}
 
 		link, err := store.CreateLink(req.URL, req.Code)
@@ -142,25 +147,25 @@ func run() error {
 	})
 
 	mux.HandleFunc("GET /{code}", func(w http.ResponseWriter, r *http.Request) {
-        code := r.PathValue("code")
-        if code == "" {
-            writeError(w, http.StatusNotFound, "not_found", "link not found")
-            return
-        }
+		code := r.PathValue("code")
+		if code == "" {
+			writeError(w, http.StatusNotFound, "not_found", "link not found")
+			return
+		}
 
-        targetURL, err := store.GetAndTrackLink(r.Context(), code)
-        if err != nil {
-            if errors.Is(err, sql.ErrNoRows) || errors.Is(err, storage.ErrNotFound) {
-                writeError(w, http.StatusNotFound, "not_found", "link not found")
-                return
-            }
-            log.Error("failed retrieving link for redirect", "code", code, "error", err)
-            writeError(w, http.StatusInternalServerError, "internal_error", "failed to retrieve link")
-            return
-        }
+		targetURL, err := store.GetAndTrackLink(r.Context(), code)
+		if err != nil {
+			if errors.Is(err, storage.ErrNotFound) {
+				writeError(w, http.StatusNotFound, "not_found", "link not found")
+				return
+			}
+			log.Error("failed retrieving link for redirect", "code", code, "error", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "failed to retrieve link")
+			return
+		}
 
-        http.Redirect(w, r, targetURL, http.StatusFound)
-    })
+		http.Redirect(w, r, targetURL, http.StatusFound)
+	})
 
 	srv := &http.Server{
 		Addr:         ":8080",
@@ -206,4 +211,13 @@ func writeJSON(w http.ResponseWriter, status int, body any) {
 // every failure rather than writing the JSON by hand at each call site.
 func writeError(w http.ResponseWriter, status int, code, message string) {
 	writeJSON(w, status, map[string]string{"error": code, "message": message})
+}
+
+func isReservedCode(code string) bool {
+	switch code {
+	case "links", "health", "version", "reset":
+		return true
+	default:
+		return false
+	}
 }

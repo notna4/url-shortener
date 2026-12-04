@@ -23,7 +23,7 @@ var (
 const base62Chars = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
 type Link struct {
-	ID          int64      `json:"-"`
+	ID          int64      `json:"id"`
 	Code        string     `json:"code"`
 	URL         string     `json:"url"`
 	Visits      int        `json:"visits"`
@@ -136,24 +136,25 @@ func (s *Storage) insertLink(targetURL, code string) (*Link, error) {
 }
 
 func (s *Storage) GetAndTrackLink(ctx context.Context, code string) (string, error) {
-    var targetURL string
-    query := `SELECT url FROM links WHERE code = ?;`
-    err := s.db.QueryRowContext(ctx, query, code).Scan(&targetURL)
-    if err != nil {
-        if errors.Is(err, sql.ErrNoRows) {
-            return "", ErrNotFound
-        }
-        return "", fmt.Errorf("query link: %w", err)
-    }
-
-    updateQuery := `UPDATE links SET visits = visits + 1 WHERE code = ?;`
-    _, _ = s.db.ExecContext(ctx, updateQuery, code)
-
-    return targetURL, nil
+	var targetURL string
+	query := `
+	UPDATE links
+	SET visits = visits + 1, last_visit_at = CURRENT_TIMESTAMP
+	WHERE code = ?
+	RETURNING url;
+	`
+	err := s.db.QueryRowContext(ctx, query, code).Scan(&targetURL)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", ErrNotFound
+		}
+		return "", fmt.Errorf("track link visit: %w", err)
+	}
+	return targetURL, nil
 }
 
 func (s *Storage) Reset() error {
-	_, err := s.db.Exec(`DELETE FROM links; VACUUM;`)
+	_, err := s.db.Exec(`DELETE FROM links; DELETE FROM sqlite_sequence WHERE name = 'links'; VACUUM;`)
 	return err
 }
 
