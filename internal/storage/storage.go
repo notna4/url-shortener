@@ -161,3 +161,51 @@ func (s *Storage) Reset() error {
 func (s *Storage) Close() error {
 	return s.db.Close()
 }
+
+func (s *Storage) ListLinks(ctx context.Context) ([]Link, error) {
+	query := `
+	SELECT id, code, url, visits, last_visit_at, created_at
+	FROM links
+	ORDER BY created_at DESC, id ASC;
+	`
+	rows, err := s.db.QueryContext(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("list links: %w", err)
+	}
+	defer rows.Close()
+
+	links := make([]Link, 0)
+	for rows.Next() {
+		var link Link
+		if err := rows.Scan(
+			&link.ID,
+			&link.Code,
+			&link.URL,
+			&link.Visits,
+			&link.LastVisitAt,
+			&link.CreatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("scan link: %w", err)
+		}
+		links = append(links, link)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate links: %w", err)
+	}
+	return links, nil
+}
+
+func (s *Storage) DeleteLink(ctx context.Context, code string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM links WHERE code = ?;`, code)
+	if err != nil {
+		return fmt.Errorf("delete link: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("rows affected on delete: %w", err)
+	}
+	if affected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}

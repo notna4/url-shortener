@@ -27,7 +27,7 @@ import (
 
 var (
 	started     = time.Now()
-	codePattern = regexp.MustCompile(`^[a-zA-Z0-9_-]{4,10}$`)
+	codePattern = regexp.MustCompile(`^[a-zA-Z0-9]{4,10}$`)
 )
 
 type createLinkRequest struct {
@@ -123,7 +123,7 @@ func run() error {
 
 		if req.Code != "" {
 			if !codePattern.MatchString(req.Code) {
-				writeError(w, http.StatusBadRequest, "validation", "code must be 4-10 alphanumeric characters, dashes, or underscores")
+				writeError(w, http.StatusBadRequest, "validation", "code must be 4-10 alphanumeric characters (A-Z, a-z, 0-9)")
 				return
 			}
 			if isReservedCode(req.Code) {
@@ -165,6 +165,36 @@ func run() error {
 		}
 
 		http.Redirect(w, r, targetURL, http.StatusFound)
+	})
+
+	mux.HandleFunc("GET /links", func(w http.ResponseWriter, r *http.Request) {
+		links, err := store.ListLinks(r.Context())
+		if err != nil {
+			log.Error("failed listing links", "error", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "failed to list links")
+			return
+		}
+		writeJSON(w, http.StatusOK, links)
+	})
+
+	mux.HandleFunc("DELETE /links/{code}", func(w http.ResponseWriter, r *http.Request) {
+		code := r.PathValue("code")
+		if code == "" {
+			writeError(w, http.StatusNotFound, "not_found", "link not found")
+			return
+		}
+
+		if err := store.DeleteLink(r.Context(), code); err != nil {
+			if errors.Is(err, storage.ErrNotFound) {
+				writeError(w, http.StatusNotFound, "not_found", "link not found")
+				return
+			}
+			log.Error("failed deleting link", "code", code, "error", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "failed to delete link")
+			return
+		}
+
+		w.WriteHeader(http.StatusNoContent)
 	})
 
 	srv := &http.Server{
