@@ -42,30 +42,7 @@ func main() {
 	}
 }
 
-func run() error {
-	for _, a := range os.Args[1:] {
-		if a == "--version" || a == "-v" {
-			return version.WriteJSON(os.Stdout)
-		}
-	}
-
-	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
-
-	dbPath := os.Getenv("DB_PATH")
-	if dbPath == "" {
-		dbPath = "shortener.db"
-	}
-
-	store, err := storage.New(dbPath)
-	if err != nil {
-		return fmt.Errorf("initialize storage: %w", err)
-	}
-	defer func() {
-		if err := store.Close(); err != nil {
-			log.Error("failed closing storage", "error", err)
-		}
-	}()
-
+func newMux(store *storage.Storage, log *slog.Logger) *http.ServeMux {
 	mux := http.NewServeMux()
 
 	// ---- the common contract: four routes, identical in every project -------
@@ -218,9 +195,36 @@ func run() error {
 		w.WriteHeader(http.StatusNoContent)
 	})
 
+	return mux
+}
+
+func run() error {
+	for _, a := range os.Args[1:] {
+		if a == "--version" || a == "-v" {
+			return version.WriteJSON(os.Stdout)
+		}
+	}
+
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+
+	dbPath := os.Getenv("DB_PATH")
+	if dbPath == "" {
+		dbPath = "shortener.db"
+	}
+
+	store, err := storage.New(dbPath)
+	if err != nil {
+		return fmt.Errorf("initialize storage: %w", err)
+	}
+	defer func() {
+		if err := store.Close(); err != nil {
+			log.Error("failed closing storage", "error", err)
+		}
+	}()
+
 	srv := &http.Server{
 		Addr:         ":8080",
-		Handler:      mux,
+		Handler:      newMux(store, log),
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 10 * time.Second,
 		IdleTimeout:  60 * time.Second,
