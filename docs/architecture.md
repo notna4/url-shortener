@@ -2,36 +2,45 @@
 
 ## 1. The Shape
 
-The project is set up as a straightforward Go microservice.
+The project is a single Go web service (`cmd/app`) backed by two small internal packages: `internal/storage` for the SQLite database and `internal/version` for build info.
 
-- **How a request flows**: Incoming requests hit the server's built-in router. From there, they split into two paths: standard management routes (like `/health`, `/version`, `/`, and `POST /reset`) which handle basic service checks and maintenance, and the core application routes (`POST /links` and `GET /{code}`) which handle creating links and redirecting visitors
-- **The redirect hot path**: When someone requests a short code via `GET /{code}`, the server immediately looks it up in the database, atomically updates the click counter, and fires back an HTTP `302 Found` redirect with the destination URL in the header
-- **Storage layer**: All handlers talk to a database package that wraps around SQLite
+- **How a request flows**: Every HTTP request goes through Go's standard `net/http.ServeMux` router. It sends requests either to the four common contract routes (`GET /health`, `GET /version`, `GET /`, `POST /reset`) or to the shortener routes (`POST /links`, `GET /links`, `GET /links/{code}/stats`, `DELETE /links/{code}`, and `GET /{code}`).
+
+- **The redirect path**: When someone opens `GET /{code}`, the handler calls `storage.GetAndTrackLink`. That runs a single SQL `UPDATE` query to add 1 to `visits`, update `last_visit_at`, and return the original URL, then immediately sends back a `302 Found` redirect with the `Location` header.
+
+- **Stats, listing, and deletion**: `GET /links/{code}/stats` runs a read-only `SELECT` query (`GetLinkStats`), so checking stats never changes the visit count. `GET /links` returns all saved links newest first, and `DELETE /links/{code}` deletes one link and returns `404` if it does not exist.
 
 ## 2. The Data
 
-- **What is stored**: A single `links` table holding the auto-incrementing ID, the unique short code, the target URL, total visit count, last visit timestamp, and creation timestamp
-- **Where it lives**: It’s saved in an embedded SQLite database file on disk (defaulting to `/data/shortener.db` inside the container volume)
-- **Surviving restarts**: Yes, it fully survives restarts. Because the database file is stored inside a Docker volume (`-v $(pwd)/data:/data`), all your links and click counts remain intact even if the container stops or reboots
+- **What is stored**: A single `links` table in SQLite with columns for `id`, `code`, `url`, `visits`, `last_visit_at`, and `created_at`, plus an index on `code` for fast lookups.
+
+- **Where it lives**: Everything is saved in an SQLite database file on disk set by `DB_PATH` (defaulting to `/data/shortener.db` in Docker and `shortener.db` when running locally).
+
+- **Surviving restarts**: Yes, links and click counts survive restarts. When `/data` is mounted as a Docker volume (`-v $(pwd)/data:/data`), the database stays on disk across container restarts until `POST /reset` is called.
 
 ## 3. Three Decisions
 
-1. **Using SQLite instead of an external database like PostgreSQL**
-   - _What I chose_: An embedded SQLite database
-   - _What I rejected_: Running a separate Postgres container
-   - _Why_: It keeps everything inside a single Go binary and a simple Docker container with zero extra network overhead or setup complexity
-2. **Counting visits synchronously during the redirect**
-   - _What I chose_: Incrementing the visit counter right inside the request path (`visits = visits + 1`) before sending the 302 redirect
-   - _What I rejected_: A background worker queue or asynchronous goroutine to log clicks later
-   - _Why_: The project rules state that a visit only counts when the redirect is actually served. Doing it synchronously ensures we don't lose data if the app crashes right after redirecting
-3. **Enabling WAL (Write-Ahead Logging) mode**
-   - _What I chose_: Turning on SQLite's WAL mode (`PRAGMA journal_mode=WAL;`)
-   - _What I rejected_: Leaving SQLite on its default journal mode
-   - _Why_: WAL mode lets multiple readers (handling fast redirection lookups) run at the same time without getting blocked by a write updating the click counter.
+1. **Using embedded SQLite (`modernc.org/sqlite`) instead of PostgreSQL**
+   - _What I chose_: A pure-Go SQLite driver stored directly on disk.
+
+   - _What I rejected_: Running a separate PostgreSQL container alongside the app.
+
+   - _Why_: Keeping everything inside one static Go binary and one small container is much simpler to deploy and has no extra network overhead.
+
+2. **Counting visits inside the redirect query**
+   - _What I chose_: Incrementing `visits` and setting `last_visit_at` in `GetAndTrackLink` right before returning the `302` redirect.
+
+   - _What I rejected_: Counting clicks asynchronously in a background goroutine.
+
+   - _Why_: Stats stay accurate right away on the next `GET /links/{code}/stats` call, and no visits are lost if the container restarts right after a redirect.
+
+3. **Using SQLite WAL mode with a single open connection**
+   - _What I chose_: Enabling `journal_mode=WAL`, a 5-second `busy_timeout`, and `SetMaxOpenConns(1)`.
+
+   - _What I rejected_: Default SQLite locking with multiple concurrent connections.
+
+   - _Why_: It prevents `SQLITE_BUSY` database lock errors when two requests arrive at the exact same moment for the same custom code.
 
 ## 4. What Is Not Built Yet
 
-- **Statistics endpoint (`GET /links/{code}/stats`)**: Reading individual link analytics (returning total visits and last visit time, which stays null until someone actually visits it)
-- **Link deletion (`DELETE /links/{code}`)**: Removing specific links
-- **Link listing (`GET /links`)**: Viewing a paginated list of all created links
-- **Link expiration**: Automatic time-to-live (TTL) cleanups
+All required features for Milestone 1, Milestone 2, and the final specification (`POST /links`, `GET /{code}`, `GET /links`, `GET /links/{code}/stats`, `DELETE /links/{code}`, and the four common routes) are built and tested.
