@@ -177,6 +177,27 @@ func run() error {
 		writeJSON(w, http.StatusOK, links)
 	})
 
+	mux.HandleFunc("GET /links/{code}/stats", func(w http.ResponseWriter, r *http.Request) {
+		code := r.PathValue("code")
+		if code == "" {
+			writeError(w, http.StatusNotFound, "not_found", "link not found")
+			return
+		}
+
+		stats, err := store.GetLinkStats(r.Context(), code)
+		if err != nil {
+			if errors.Is(err, storage.ErrNotFound) {
+				writeError(w, http.StatusNotFound, "not_found", "link not found")
+				return
+			}
+			log.Error("failed retrieving link stats", "code", code, "error", err)
+			writeError(w, http.StatusInternalServerError, "internal_error", "failed to retrieve link stats")
+			return
+		}
+
+		writeJSON(w, http.StatusOK, stats)
+	})
+
 	mux.HandleFunc("DELETE /links/{code}", func(w http.ResponseWriter, r *http.Request) {
 		code := r.PathValue("code")
 		if code == "" {

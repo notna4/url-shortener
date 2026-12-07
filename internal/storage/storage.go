@@ -31,6 +31,12 @@ type Link struct {
 	CreatedAt   time.Time  `json:"created_at"`
 }
 
+type LinkStats struct {
+	Code        string     `json:"code"`
+	Visits      int        `json:"visits"`
+	LastVisitAt *time.Time `json:"last_visit_at"`
+}
+
 type Storage struct {
 	db *sql.DB
 }
@@ -151,6 +157,27 @@ func (s *Storage) GetAndTrackLink(ctx context.Context, code string) (string, err
 		return "", fmt.Errorf("track link visit: %w", err)
 	}
 	return targetURL, nil
+}
+
+func (s *Storage) GetLinkStats(ctx context.Context, code string) (*LinkStats, error) {
+	query := `
+	SELECT code, visits, last_visit_at
+	FROM links
+	WHERE code = ?;
+	`
+	var stats LinkStats
+	err := s.db.QueryRowContext(ctx, query, code).Scan(
+		&stats.Code,
+		&stats.Visits,
+		&stats.LastVisitAt,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("get link stats: %w", err)
+	}
+	return &stats, nil
 }
 
 func (s *Storage) Reset() error {
